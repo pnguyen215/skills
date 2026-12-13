@@ -131,6 +131,13 @@ Guidelines:
 - The only new file a conversion may add is a test file.
 - Keep side effects and their order identical.
 - Do not add features, retries, logging, or validation that did not exist.
+- Stay idiomatic and minimal (Google/Uber/stdlib style): early returns, no `else` after `return`, no added nesting, one responsibility per function, no trivial single-expression helpers.
+- Name cores by their job and keep them unexported (`run`, `serve`, `marshal`), not `doXxx`/`xxxImpl`. Put each core next to its shell in the same file, following the file's existing order (types, constructors, exported methods, unexported methods, package functions).
+- Add no package-level state: no new globals, `constants.go`, or `init()`. A message used once stays inline; one shared by several returns of a function may be a local `const`.
+- Keep wrapping context with `%w` before `WithErrorAck(err)` so `errors.Is`/`errors.As` still work. Never silently discard an error; an error ignored today stays ignored and is reported.
+- Add no reflection, goroutines, buffers or caching. If a hot path is measured as unacceptable, report the benchmark instead of optimizing blind.
+- Exported signature changes are breaking: mark each one and list out-of-scope callers.
+- Update the doc comment of every converted exported function to state the envelope, its statuses, and that the value output is the zero value on failure. Comments explain why, not what.
 - Fold `error` outputs into the envelope; the only `error` left in the scope is the one a forced shell must return to satisfy its interface.
 
 # PHASE 4 — BEHAVIOR PRESERVATION CHECK
@@ -164,7 +171,7 @@ Run these scope-limited checks and report real output:
 - Search for `replify.New()` chains missing `.ReplyPtr()`.
 - Search for `AppendError(nil, ...)`.
 - Search the scope for new helper functions or files whose only job is to build a `*replify.R` (`*Envelope(` names, `envelope.go`, `response.go`); there must be none.
-- `gofmt -l`, `go build ./...`, `go vet ./...`, tests for affected packages.
+- `gofmt -l` (and `goimports -l` if used), `go build ./...`, `go vet ./...`, tests for affected packages (`-race` when the scope uses concurrency), and the repository's `staticcheck`/`golangci-lint` config if present.
 
 Mark anything not run as "not run" with the reason. Do not fabricate results.
 
