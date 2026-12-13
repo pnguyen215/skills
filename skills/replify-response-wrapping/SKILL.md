@@ -97,6 +97,20 @@ Coverage target is 100%: every function is converted or is a forced shell around
 - **MUST NOT**: Create an envelope helper file or layer (`envelope.go`, `response.go`) or per-package wrapper functions such as `okEnvelope`, `doneEnvelope`, `badRequestEnvelope`, `internalErrorEnvelope`, `unprocessableEnvelope`. They re-wrap what replify already provides, hide the status at the call site, and add an API surface nobody asked for. Likewise, no package-level "envelope conventions" comment block; put the one-line status/message choice next to the return that uses it, or in the report.
 - **MUST NOT**: Leave logic inside a forced shell; move it to a core that returns `*replify.R`.
 
+## Go Conventions for Converted Code
+
+Converted code must stay idiomatic, simple and consistent with the repository (Google/Uber/stdlib style). The conversion changes the carrier only; it must not add style churn.
+
+- **Simplicity**: return early, no `else` after `return`, no nesting added by the conversion; one clear responsibility per function. Do not add trivial helpers that wrap a single expression (this includes envelope builders, see the rule above).
+- **Cores for shells**: name the core by its job and keep it unexported (`run`, `serve`, `marshal`), not `doXxx`/`xxxCore`/`xxxImpl`. Place it directly after its shell's receiver group or right below the shell; do not create a new file for it. Follow the file's existing ordering (types, constructors, exported methods, unexported methods, package functions) and keep related functions together.
+- **No new package-level state**: no new global variables, constants files or `init()`. A status or message used once stays inline at its return; a message shared by several returns of one function may be a local `const`.
+- **Messages**: short, client-safe, no trailing punctuation drift; reuse the wording and status mapping the project already uses.
+- **Errors**: keep wrapping context with `%w` before handing the error to `WithErrorAck`, so `errors.Is` / `errors.As` still work on the cause. Never discard an error silently; an error ignored today stays ignored and is reported, not fixed.
+- **Performance**: the envelope is one allocation per call; do not add reflection, goroutines, buffers or caching. If a hot path is measured as unacceptable, report the benchmark instead of optimizing blind.
+- **Public API**: signature changes of exported functions are breaking changes; mark each one and list out-of-scope callers. Zero values stay usable.
+- **Docs**: update the doc comment of every converted exported function so it states the envelope, its statuses and what the value output is on failure (zero value). Comments explain why, not what.
+- **Tooling**: run `gofmt`/`goimports`, `go vet`, `go test` (plus `-race` when the scope uses concurrency) and the repository's `staticcheck`/`golangci-lint` config if present; do not add tools or dependencies.
+
 ## Examples (good vs. bad, with realistic code or output)
 
 **Bad**: no envelope.
