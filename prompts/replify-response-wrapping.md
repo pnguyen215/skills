@@ -126,6 +126,9 @@ Guidelines:
 - Convert constructors and accessors too: `NewX() *X` becomes `NewX() (*X, *replify.R)`.
 - If the interface being satisfied is declared inside the scope, convert the interface and all its implementations together instead of using shells.
 - Prefer the simplest builder that expresses the status (`WrapOk`, `WrapNotFound`, ...).
+- Return `*replify.R` directly at each return site, built inline with replify's own builders, e.g. `return nil, replify.New().BadRequest().WithErrorAck(err).WithMessage("invalid image").ReplyPtr()`.
+- Do not create an envelope helper file or layer (`envelope.go`, `response.go`) or per-package wrappers such as `okEnvelope`, `doneEnvelope`, `badRequestEnvelope`, `internalErrorEnvelope`. They re-wrap what replify already provides and hide the status at the call site. Do not add a package-level "envelope conventions" comment block either; state the status/message mapping in the report (section 4) and keep one-line rationale next to the return when needed.
+- The only new file a conversion may add is a test file.
 - Keep side effects and their order identical.
 - Do not add features, retries, logging, or validation that did not exist.
 - Fold `error` outputs into the envelope; the only `error` left in the scope is the one a forced shell must return to satisfy its interface.
@@ -149,6 +152,7 @@ Do NOT:
 - Edit callers or neighboring files outside the scope.
 - Introduce new dependencies without approval.
 - Delete tests or weaken assertions.
+- Add envelope helper files or wrapper functions around replify builders.
 
 # PHASE 5 — AUDIT
 
@@ -159,6 +163,7 @@ Run these scope-limited checks and report real output:
 - Check coverage: list every function in scope; each must be converted, a shell with a named core, or toolchain-fixed. Report the count as converted / total (target 100%).
 - Search for `replify.New()` chains missing `.ReplyPtr()`.
 - Search for `AppendError(nil, ...)`.
+- Search the scope for new helper functions or files whose only job is to build a `*replify.R` (`*Envelope(` names, `envelope.go`, `response.go`); there must be none.
 - `gofmt -l`, `go build ./...`, `go vet ./...`, tests for affected packages.
 
 Mark anything not run as "not run" with the reason. Do not fabricate results.
@@ -166,6 +171,7 @@ Mark anything not run as "not run" with the reason. Do not fabricate results.
 # CONSTRAINTS
 
 - Only modify code (and its tests) inside the resolved scope.
+- `*replify.R` is built inline at the return site; no envelope helper file or wrapper functions are introduced.
 - Every in-scope function returns exactly one non-nil `*replify.R` as its last output on every path, or is a shell over such a core, or is toolchain-fixed.
 - Preserve all original non-`error` outputs; fold `error` into the envelope; never return both.
 - `*replify.R` is always the last output; never mix the `replify.R` value form with `*replify.R` in one scope.

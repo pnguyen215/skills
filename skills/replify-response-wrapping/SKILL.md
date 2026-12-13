@@ -93,6 +93,8 @@ Coverage target is 100%: every function is converted or is a forced shell around
 - **MUST NOT**: Put secrets, raw SQL, internal paths or stack traces in the client-facing `message`; keep detail in the error chain/debugging fields and expose it only in non-production builds (`WithDebugging*`).
 - **MUST NOT**: Panic to signal failure in converted functions.
 - **MUST NOT**: Change exported function names, or edit call sites outside the scope without approval.
+- **MUST**: Return `*replify.R` directly at each return site, built inline with replify's own builders (`replify.WrapOk(...)`, `replify.New().NotFound().WithErrorAck(err).WithMessage("...").ReplyPtr()`).
+- **MUST NOT**: Create an envelope helper file or layer (`envelope.go`, `response.go`) or per-package wrapper functions such as `okEnvelope`, `doneEnvelope`, `badRequestEnvelope`, `internalErrorEnvelope`, `unprocessableEnvelope`. They re-wrap what replify already provides, hide the status at the call site, and add an API surface nobody asked for. Likewise, no package-level "envelope conventions" comment block; put the one-line status/message choice next to the return that uses it, or in the report.
 - **MUST NOT**: Leave logic inside a forced shell; move it to a core that returns `*replify.R`.
 
 ## Examples (good vs. bad, with realistic code or output)
@@ -219,6 +221,32 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 - **Good**: Converts every function in that file, updates its direct callers only if approved, and lists other packages' callers as notes.
 - **Bad**: Converts the whole repository and rewrites all handlers.
 
+**Bad**: a helper file that wraps replify's builders.
+
+```go
+// envelope.go
+func okEnvelope(message string, body any) *replify.R {
+    return replify.WrapOk(message, body).ReplyPtr()
+}
+
+func badRequestEnvelope(err error, message string) *replify.R {
+    return replify.New().BadRequest().WithErrorAck(err).WithMessage(message).ReplyPtr()
+}
+
+// caller
+return nil, badRequestEnvelope(err, "invalid image")
+```
+
+**Good**: the envelope is built where it is returned.
+
+```go
+return nil, replify.New().BadRequest().WithErrorAck(err).WithMessage("invalid image").ReplyPtr()
+// success
+return img, replify.WrapOk("Image decoded", img).ReplyPtr()
+```
+
+The only new file a conversion may add is a test file. A function that already exists in the scope may be reused for propagation (return the callee's `*replify.R`), but no new envelope-building helper is introduced.
+
 ## Checklist (verifiable, copy-pasteable)
 
 - [ ] Scope and mutation boundary stated once.
@@ -226,6 +254,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 - [ ] Coverage is 100%: no in-scope function lacks `*replify.R` except toolchain-fixed `init`/tests and forced shells.
 - [ ] Every converted function has exactly one `*replify.R` as its LAST output; all non-`error` outputs preserved in order.
 - [ ] No signature in scope has both `error` and `*replify.R`.
+- [ ] No new envelope helper file or helper functions; every return site builds or propagates `*replify.R` directly.
 - [ ] Every return path supplies a non-nil `*replify.R` built with `.ReplyPtr()`.
 - [ ] Error envelopes carry a matching 4xx/5xx status and `WithErrorAck`/`AppendError*`; success envelopes use 2xx.
 - [ ] Failure paths return zero values plus an error envelope; success paths return the value that built the body.
@@ -238,6 +267,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 ## Common Pitfalls
 
 - Writing `*replify.R` while building with `replify.New()...` and no `.ReplyPtr()`: a compile error, since `New()` returns an unexported type.
+- Adding `envelope.go` with `okEnvelope`/`badRequestEnvelope`-style helpers: use replify's builders directly at the return site.
 - Returning `nil` as the envelope on a failure path, so callers panic on `r.IsError()`.
 - Returning `replify.New().ReplyPtr()` for success: the default status is `Processing`, not `OK`.
 - Returning `error` beside `*replify.R`, leaving callers unsure which to trust.
