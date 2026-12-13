@@ -1,6 +1,6 @@
 ---
 name: replify-response-wrapping
-description: 'Enforces that every Go function with outputs (1, 2 or N return values) includes a *replify.R among them, carrying the status, message, body and error. Trigger: "every function must return *replify.R", "wrap output in replify.R", "add *replify.R to return values", "standardize function results with replify".'
+description: 'Enforces that 100% of Go functions return a *replify.R as their last output, carrying the status, message, body and error, and that error is never returned beside it because the envelope already wraps it. Trigger: "every function must return *replify.R", "wrap output in replify.R", "add *replify.R to return values", "standardize function results with replify".'
 metadata:
   category: ecosystem-replify
   tags: "replify, golang, response-wrapping, error-handling, refactoring"
@@ -10,15 +10,15 @@ metadata:
 
 ## Purpose
 
-Makes every function in scope return a `*replify.R` envelope as one of its outputs. A function may have 1, 2 or N return values; whatever the shape, exactly one of them is `*replify.R`, carrying the status code, message, body, error chain and optional pagination/metadata. Responsibility boundary: edits the signatures, return statements and direct call sites of functions in the named scope; does NOT redesign option/setter APIs (`replify-go-api-design`), struct encapsulation (`replify-go-encapsulation`) or logging (`replify-slogger`).
+Makes 100% of the functions in scope return a `*replify.R` envelope as their LAST output. The envelope already wraps the error (status, message, body, error chain, optional pagination/metadata), so an `error` output is folded into it and never returned beside it: `(T, error)` becomes `(T, *replify.R)`, never `(T, error, *replify.R)`. Functions whose signature is fixed by the language or a framework are not skipped: a thin forced shell delegates to a converted core that returns the envelope (see "Forced signatures: shell + core"). Responsibility boundary: edits the signatures, return statements and direct call sites of functions in the named scope; does NOT redesign option/setter APIs (`replify-go-api-design`), struct encapsulation (`replify-go-encapsulation`) or logging (`replify-slogger`).
 
 ## When to Use / When NOT to Use
 
 - **Use**: Service, repository, usecase and handler-layer functions of a Go project that adopts `github.com/polarixa/replify`.
 - **Use**: New code in such a project: every new function with outputs includes a `*replify.R`.
-- **NOT**: Functions whose signature is dictated by the language or a framework (see "Allowed exceptions").
-- **NOT**: GraphQL, gRPC or WebSocket handlers, where the wire format is fixed by the protocol.
-- **NOT**: Performance-critical hot paths where the extra allocation is measured as unacceptable; report instead of changing.
+- **Use**: Functions with fixed signatures (`main`, `ServeHTTP`, gRPC/GraphQL/WebSocket handlers, `String`, ...): keep the shell, move the logic into a core function that returns `*replify.R`.
+- **NOT**: Test functions (`TestXxx`, `BenchmarkXxx`, `FuzzXxx`, `ExampleXxx`) and `init`: the Go toolchain fixes them and they hold no reusable logic. Helpers they call are still converted.
+- **NOT**: Performance-critical hot paths are still converted; if the extra allocation is measured as unacceptable, report the measurement and let the user decide.
 - **NOT**: Choosing between functional options and setters (use `replify-go-api-design`).
 
 ## Prerequisites & Assumptions
@@ -38,41 +38,49 @@ Makes every function in scope return a `*replify.R` envelope as one of its outpu
 ## Step-by-Step Workflow
 
 1. **Resolve scope and context**: state the resolved scope and mutation boundary in one line at the start of the output.
-2. **Inventory**: list every function and method in scope with its current return signature. Classify each as _convert_, _already compliant_ or _allowed exception_ (below). Record all call sites.
-3. **Shape the signature**: keep every existing output and append one `*replify.R` as the **last** output (after `error` too):
+2. **Inventory**: list every function and method in scope with its current return signature. Classify each as _convert_, _already compliant_ or _forced shell + core_ (below). Record all call sites.
+3. **Shape the signature**: keep every non-`error` output, fold any `error` output into the envelope, and append one `*replify.R` as the **last** output:
    - no outputs: `func F()` becomes `func F() *replify.R`
+   - only `error`: `func F() error` becomes `func F() *replify.R`
    - 1 output: `func F() T` becomes `func F() (T, *replify.R)`
-   - 2 outputs: `func F() (T, error)` becomes `func F() (T, error, *replify.R)`
+   - value + error: `func F() (T, error)` becomes `func F() (T, *replify.R)`
    - N outputs: `func F() (A, B, C)` becomes `func F() (A, B, C, *replify.R)`
+   - N outputs + error: `func F() (A, B, error)` becomes `func F() (A, B, *replify.R)`
 
-   Position is fixed: `*replify.R` is always the last element of the output list, after `error` too. Note: this deliberately departs from the Go convention of `error` last, so linters such as `staticcheck` ST1008 may warn; report it, do not reorder.
+   Position is fixed: `*replify.R` is always the last element of the output list. A function never returns both an `error` and a `*replify.R`: the envelope carries the error (`r.IsError()`, `r.Error()`, `r.StatusCode()`), so a second error output is redundant and lets the two disagree.
 
 4. **Wrap every return path**: every `return` supplies a non-nil `*replify.R` plus the other outputs.
    - Success with data: `replify.WrapOk("<message>", data).ReplyPtr()` or `replify.New().OK().WithBody(data).WithMessage("...").ReplyPtr()`, returned with the real values (envelope last).
    - Created / no content / accepted: `WrapCreated`, `WrapNoContent`, `WrapAccepted` (or `.Created()`, `.NoContent()`, `.Accepted()`), then `.ReplyPtr()`.
-   - Failure: `replify.New().<Status>().WithErrorAck(err).WithMessage("...").ReplyPtr()`, with the status matching the cause (`BadRequest`, `NotFound`, `InternalServerError`, ...). Return the zero value for the other outputs, and return the same `err` in the `error` output if the signature keeps one.
+   - Failure: `replify.New().<Status>().WithErrorAck(err).WithMessage("...").ReplyPtr()`, with the status matching the cause (`BadRequest`, `NotFound`, `InternalServerError`, ...). Return the zero value for the other outputs. The original `err` lives only inside the envelope.
    - Void functions: return `replify.WrapNoContent("", nil).ReplyPtr()` or an `OK()` envelope so success is still observable.
    - Lists: add `WithPagination(replify.FromPages(total, perPage))` and `WithTotal(n)` when the data is paged.
-5. **Keep outputs consistent with the envelope**: when the function returns both a value and the envelope, the value should equal `r.Body()` (or be what the body was built from), and the `error` output must be nil exactly when `r.IsSuccess()`.
+5. **Keep outputs consistent with the envelope**: when the function returns both a value and the envelope, the value should equal `r.Body()` (or be what the body was built from); on failure the value is the zero value and `r.IsError()` is true.
 6. **Propagate**: when function A calls function B (also compliant), check `r.IsError()` / `IsSuccess()` on B's envelope, then return B's `*replify.R` unchanged or re-wrap the original cause with `AppendError(cause, "context")`. Do not rebuild it from `errors.New(r.Error())`.
-7. **Update tests and call sites**: destructure the new output (`user, err, r := FindUser(id)`) and assert on `r.IsSuccess()`, `r.StatusCode()`, `r.Body()` and `r.Error()` as well as the original values.
+7. **Update tests and call sites**: replace every `if err != nil` on a converted function with `if r.IsError()`, destructure the new output (`user, r := FindUser(id)`) and assert on `r.IsSuccess()`, `r.StatusCode()`, `r.Body()` and `r.Error()` as well as the original values. Where a call site outside the envelope world needs a Go `error` (a fixed-signature shell), derive it from the envelope there, once, at the edge.
 8. **Verify**: `gofmt -l`, `go build ./...`, `go vet ./...`, `go test` for the affected packages. Grep the scope for converted functions still missing `*replify.R` and for `return` statements passing `nil` as the envelope.
 
-## Allowed exceptions (keep the original signature, list each one in the report)
+## Forced signatures: shell + core (no function is skipped)
 
-- `main`, `init`, `TestXxx`, `BenchmarkXxx`, `ExampleXxx`, `FuzzXxx`.
-- Methods that satisfy a standard or third-party interface: `String`, `Error`, `Write`, `Read`, `Close`, `ServeHTTP`, `Less/Len/Swap`, `MarshalJSON`/`UnmarshalJSON`, `Scan`/`Value`, middleware `func(http.Handler) http.Handler`, framework handler signatures (e.g. `gin.HandlerFunc`).
-- Callbacks passed to a library with a fixed signature (e.g. a `sort.Slice` less func, `http.HandlerFunc`).
-- Functions with no outputs when the user's scope says "functions that have output"; otherwise convert them (void functions return just `*replify.R`).
-- Constructors/factories and trivial accessors are a **user decision**: default to converting them when the user said "every function", and state the choice in one line.
+Coverage target is 100%: every function is converted or is a forced shell around a converted core.
 
-For an exception that still computes a result, keep the signature and build the envelope in the nearest caller layer instead.
+- **Only two kinds of function keep their signature untouched**: the Go-toolchain-fixed `init`, `TestXxx`, `BenchmarkXxx`, `FuzzXxx`, `ExampleXxx` (they hold no reusable logic; call converted helpers and assert on the envelope), and the **forced shells** below.
+- **Forced shell**: a function whose signature is dictated by the language, an interface or a framework: `main`, `String`, `Error`, `Write`, `Read`, `Close`, `ServeHTTP`, `Less/Len/Swap`, `MarshalJSON`/`UnmarshalJSON`, `Scan`/`Value`, middleware, framework handlers (`gin.HandlerFunc`), gRPC/GraphQL/WebSocket handlers, library callbacks, function literals passed to such callbacks.
+- **Pattern**: extract the logic into a core function that returns `*replify.R` (unexported name, e.g. `run`, `serve`, `marshal`), and let the shell only adapt:
+  - `main`: `func main() { if r := run(); r.IsError() { fmt.Fprintln(os.Stderr, r.Error()); os.Exit(1) } }`
+  - `ServeHTTP`: `func (h H) ServeHTTP(w http.ResponseWriter, req *http.Request) { h.serve(req).Write(w) }`
+  - `MarshalJSON() ([]byte, error)`: the core returns `([]byte, *replify.R)`; the shell turns `r.IsError()` into the `error` the interface demands.
+  - gRPC/GraphQL: the core returns `(Resp, *replify.R)`; the shell maps `r.StatusCode()` to the protocol's status and returns `Resp`.
+- A shell contains no business logic, only adaptation. It is the single place where an envelope is turned back into a protocol-fixed output (`error`, HTTP write, exit code).
+- Constructors/factories and trivial accessors are converted too: `NewX() *X` becomes `NewX() (*X, *replify.R)`; a getter becomes `(T, *replify.R)`.
+- If the interface being satisfied is itself in scope (declared in the scope), convert the interface and all its implementations together instead of using shells.
 
 ## Enterprise Rules & Standards (MUST / SHOULD / MUST NOT)
 
 - **MUST**: Stay within the resolved scope; MUST NOT modify or expand beyond it without explicit user approval.
-- **MUST**: Every converted function has exactly one `*replify.R` among its 1, 2 or N outputs, on every code path including early returns and recovered panics.
-- **MUST**: Preserve every original output (type, order, meaning); only append the envelope as the last output.
+- **MUST**: 100% of in-scope functions return exactly one `*replify.R` as their last output, on every code path including early returns and recovered panics, or are a forced shell delegating to a converted core.
+- **MUST**: Preserve every original non-`error` output (type, order, meaning); fold `error` into the envelope and append the envelope as the last output.
+- **MUST NOT**: Return an `error` output together with a `*replify.R`; no signature in scope may contain both.
 - **MUST**: Build the envelope through `.ReplyPtr()`; MUST NOT declare variables as the unexported wrapper type.
 - **MUST**: Return a non-nil `*replify.R` on every path, including failures.
 - **MUST**: Set a status that reflects the outcome (2xx success, 4xx caller faults, 5xx server faults); MUST NOT return an error envelope with status 200.
@@ -81,10 +89,11 @@ For an exception that still computes a result, keep the signature and build the 
 - **SHOULD**: Give every envelope a short, human-readable `WithMessage`.
 - **SHOULD**: Use one message/status convention across the scope.
 - **MUST NOT**: Return `nil`, a zero `replify.R{}` or a bare `replify.New()` envelope (`Processing` status) as the envelope.
-- **MUST NOT**: Let the envelope and the other outputs disagree (success envelope with non-nil `error`, or error envelope with nil `error`).
+- **MUST NOT**: Let the envelope and the other outputs disagree (error envelope with a non-zero value output, or success envelope with a zero value output that was meant to carry data).
 - **MUST NOT**: Put secrets, raw SQL, internal paths or stack traces in the client-facing `message`; keep detail in the error chain/debugging fields and expose it only in non-production builds (`WithDebugging*`).
 - **MUST NOT**: Panic to signal failure in converted functions.
 - **MUST NOT**: Change exported function names, or edit call sites outside the scope without approval.
+- **MUST NOT**: Leave logic inside a forced shell; move it to a core that returns `*replify.R`.
 
 ## Examples (good vs. bad, with realistic code or output)
 
@@ -100,19 +109,36 @@ func FindUser(id string) (*User, error) {
 }
 ```
 
-**Good**: 2 outputs become 3, `*replify.R` appended last.
+**Good**: `(*User, error)` becomes `(*User, *replify.R)`; the error is inside the envelope.
 
 ```go
-func FindUser(id string) (*User, error, *replify.R) {
+func FindUser(id string) (*User, *replify.R) {
     u, err := repo.Get(id)
     if err != nil {
-        return nil, err, replify.New().
+        return nil, replify.New().
             NotFound().
             WithErrorAck(err).
             WithMessage("User not found").
             ReplyPtr()
     }
-    return u, nil, replify.WrapOk("User retrieved successfully", u).ReplyPtr()
+    return u, replify.WrapOk("User retrieved successfully", u).ReplyPtr()
+}
+```
+
+**Bad**: error returned beside the envelope (redundant, can disagree).
+
+```go
+func FindUser(id string) (*User, error, *replify.R) { ... }
+```
+
+**Only `error`**:
+
+```go
+func Save(u *User) *replify.R {
+    if err := repo.Save(u); err != nil {
+        return replify.New().InternalServerError().WithErrorAck(err).WithMessage("Save failed").ReplyPtr()
+    }
+    return replify.WrapOk("Saved", nil).ReplyPtr()
 }
 ```
 
@@ -149,7 +175,7 @@ func Purge(id string) *replify.R {
 
 ```go
 func ShowProfile(id string) (*Profile, *replify.R) {
-    u, _, r := FindUser(id)
+    u, r := FindUser(id)
     if r.IsError() {
         return nil, r // propagate unchanged
     }
@@ -161,11 +187,29 @@ func ShowProfile(id string) (*Profile, *replify.R) {
 **Bad**: success envelope with an error, nil envelope, wrong status.
 
 ```go
-func Save(u *User) (error, *replify.R) {
+func Save(u *User) *replify.R {
     if err := repo.Save(u); err != nil {
-        return err, replify.New().OK().WithErrorAck(err).ReplyPtr() // 200 with an error
+        return replify.New().OK().WithErrorAck(err).ReplyPtr() // 200 with an error
     }
-    return nil, nil // nil envelope
+    return nil // nil envelope
+}
+```
+
+**Forced shell + core**:
+
+```go
+// Core: all logic, returns the envelope.
+func (h Handler) serve(req *http.Request) *replify.R {
+    u, r := FindUser(req.URL.Query().Get("id"))
+    if r.IsError() {
+        return r
+    }
+    return replify.WrapOk("User retrieved successfully", u).ReplyPtr()
+}
+
+// Shell: signature fixed by http.Handler; adaptation only.
+func (h Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+    h.serve(req).Write(w)
 }
 ```
 
@@ -178,27 +222,31 @@ func Save(u *User) (error, *replify.R) {
 ## Checklist (verifiable, copy-pasteable)
 
 - [ ] Scope and mutation boundary stated once.
-- [ ] Inventory table lists every in-scope function: converted, already compliant, or exception with reason.
-- [ ] Every converted function has exactly one `*replify.R` as its LAST output; all original outputs preserved in order.
+- [ ] Inventory table lists every in-scope function: converted, already compliant, or forced shell with its core.
+- [ ] Coverage is 100%: no in-scope function lacks `*replify.R` except toolchain-fixed `init`/tests and forced shells.
+- [ ] Every converted function has exactly one `*replify.R` as its LAST output; all non-`error` outputs preserved in order.
+- [ ] No signature in scope has both `error` and `*replify.R`.
 - [ ] Every return path supplies a non-nil `*replify.R` built with `.ReplyPtr()`.
 - [ ] Error envelopes carry a matching 4xx/5xx status and `WithErrorAck`/`AppendError*`; success envelopes use 2xx.
-- [ ] `error` output and envelope agree (`error == nil` iff `IsSuccess()`).
+- [ ] Failure paths return zero values plus an error envelope; success paths return the value that built the body.
 - [ ] No sensitive detail in client-facing messages.
 - [ ] Nested calls propagate the inner envelope instead of rebuilding it from a string.
 - [ ] Tests and call sites updated to destructure and assert on the envelope.
 - [ ] `gofmt -l`, `go build ./...`, `go vet ./...` and `go test` pass for affected packages.
-- [ ] Allowed exceptions and out-of-scope callers listed in the report.
+- [ ] Forced shells contain no logic and each names its core; out-of-scope callers listed in the report.
 
 ## Common Pitfalls
 
 - Writing `*replify.R` while building with `replify.New()...` and no `.ReplyPtr()`: a compile error, since `New()` returns an unexported type.
 - Returning `nil` as the envelope on a failure path, so callers panic on `r.IsError()`.
 - Returning `replify.New().ReplyPtr()` for success: the default status is `Processing`, not `OK`.
-- Envelope and `error` output disagreeing, leaving callers unsure which to trust.
+- Returning `error` beside `*replify.R`, leaving callers unsure which to trust.
+- Skipping a function because "it is just a getter/constructor/handler": convert it or give it a core.
+- Putting business logic in a forced shell (`ServeHTTP`, `main`) instead of a core that returns `*replify.R`.
 - Using `WithError(err.Error())` instead of `WithErrorAck(err)`, losing the cause chain.
 - Calling `AppendError(nil, msg)`: it overwrites the envelope's error, dropping the cause.
-- Converting interface-bound methods (`ServeHTTP`, `String`, `Close`) and breaking interface satisfaction.
-- Placing `*replify.R` anywhere but last (e.g. first, or before `error`), or mixing positions across a package.
+- Changing the signature of an interface-bound method (`ServeHTTP`, `String`, `Close`) directly and breaking interface satisfaction: use shell + core.
+- Placing `*replify.R` anywhere but last, or mixing positions across a package.
 - Reading `r.Body()` without a nil/type check; prefer `JSONBodyCast(&v)` or check `IsBodyPresent()` first.
 
 ## References (official docs, standards)
