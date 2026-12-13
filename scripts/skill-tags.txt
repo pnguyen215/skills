@@ -43,6 +43,7 @@ golang: golang, go-modules, generics, slog, concurrency, context
 golang-audit-cross-platform: golang, audit, cross-platform, concurrency, resource-safety
 golang-audit-godoc-coverage: golang, godoc, documentation, audit, pkg-go-dev
 golang-audit-security: golang, security, audit, injection, cryptography, secrets
+golang-engineering-standards: golang, conventions, architecture, performance, library-design, code-review, clean-code
 golang-godoc-engineer: golang, godoc, documentation, examples, pkg-go-dev
 
 incident-response-postmortem: incident-response, postmortem, rca, five-whys, blameless
