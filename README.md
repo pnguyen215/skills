@@ -308,6 +308,7 @@ Grouped by `metadata.category` and labelled with `metadata.tags` (both recorded 
 | `language-specific` | `golang-audit-cross-platform`       | `golang`, `audit`, `cross-platform`, `concurrency`, `resource-safety`                                                                   |
 | `language-specific` | `golang-audit-godoc-coverage`       | `golang`, `godoc`, `documentation`, `audit`, `pkg-go-dev`                                                                               |
 | `language-specific` | `golang-audit-security`             | `golang`, `security`, `audit`, `injection`, `cryptography`, `secrets`                                                                   |
+| `language-specific` | `golang-engineering-standards`      | `golang`, `conventions`, `architecture`, `performance`, `library-design`, `code-review`, `clean-code`                                   |
 | `language-specific` | `golang-examples-writer`            | `golang`, `examples`, `sample-code`, `documentation`, `library`, `api-endpoint`, `runnable`                                             |
 | `language-specific` | `golang-godoc-engineer`             | `golang`, `godoc`, `documentation`, `examples`, `pkg-go-dev`                                                                            |
 | `language-specific` | `java`                              | `java`, `spring-boot`, `records`, `virtual-threads`, `graalvm`                                                                          |
