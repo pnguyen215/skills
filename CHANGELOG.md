@@ -2,6 +2,52 @@
 
 All notable changes to this skills repository will be documented in this file.
 
+## [2.0.11] - 2026-12-13
+
+### Added
+
+- `golang-engineering-standards` skill (category `language-specific`): write,
+  review and refactor production Go libraries, SDKs and services to
+  Senior/Staff standards, following Google, Uber, the standard library and
+  mature open-source projects. It fixes a priority order (correctness, clarity,
+  simplicity, concision, maintainability, performance, consistency) and rules
+  for function design, naming, declaration ordering, package and public-API
+  design, error handling, evidence-based performance, concurrency, testing and
+  tooling, closing with a final quality gate. Review mode is analysis-only and
+  reports findings by severity with `file:line`. Brings the repository to 65
+  skills.
+- `prompts/golang-engineering-standards.md`, matching the skill, with `target`,
+  `mode` (`implement`/`review`/`refactor`) and `scope`
+  (`function`/`file`/`package`/`module`) inputs, a mandatory read-first step
+  and the same verification commands.
+
+### Changed
+
+- `replify-response-wrapping`: the envelope is now the only error carrier.
+  `error` is folded into `*replify.R`, so `(T, error)` becomes `(T, *replify.R)`
+  and a signature never returns both. Coverage is 100%: functions with a fixed
+  signature are no longer skipped but become a thin forced shell over a
+  converted unexported core (`run`, `serve`, `marshal`), replacing the previous
+  "allowed exceptions" list. Envelope helper files and per-package builders
+  (`envelope.go`, `okEnvelope`, `badRequestEnvelope`, ...) are forbidden; each
+  return site builds or propagates the envelope with replify's own builders. A
+  new "Go Conventions for Converted Code" section keeps the conversion
+  idiomatic: early returns, no added nesting or package-level state, `%w`
+  wrapping before `WithErrorAck` so `errors.Is`/`errors.As` keep working, no
+  reflection/goroutines/buffers, doc comments stating the envelope and the
+  zero value on failure, and `gofmt`/`goimports`, `go vet`, `go test -race` and
+  the project lint config as verification.
+- `prompts/replify-wrap-function-output.md` renamed to
+  `prompts/replify-response-wrapping.md` and rewritten to match the skill. The
+  `exceptions` input (`standard`/`strict`) is gone, and the decision table now
+  covers `Convert`, `Already compliant`, `Shell + core`, `Toolchain-fixed` and
+  `Needs approval`; PHASE 3 folds the error into the envelope and PHASE 4
+  checks `goimports`, `-race` and `staticcheck`/`golangci-lint`.
+- `README.md`: added the `golang-engineering-standards` row to the skills table
+  with its tags.
+- `scripts/skill-tags.txt`: registered the tags of
+  `golang-engineering-standards`.
+
 ## [2.0.10] - 2026-11-23
 
 ### Added
