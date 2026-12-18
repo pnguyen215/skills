@@ -1,6 +1,6 @@
 ---
 title: Replify Wrap Function Output
-description: Convert 100% of the functions in a Go scope so that each returns a *replify.R envelope as its last output, carrying status, message, body and error. An error output is folded into the envelope, never returned beside it. Fixed-signature functions become thin shells over a converted core. No change to behavior, business rules or anything outside the scope.
+description: Convert every function in a Go scope that has a result, can fail or feeds a response, so it returns a *replify.R envelope as its last output, carrying status, message, body and error. An error output is folded into the envelope, never returned beside it. Void functions with nothing to report are left alone. Fixed-signature functions become thin shells over a converted core. No change to behavior, business rules or anything outside the scope.
 tags: replify,golang,response-wrapping,error-handling,refactoring,api
 created: 2026-11-22T00:00:00Z
 updated: 2026-12-13T00:00:00Z
@@ -10,9 +10,9 @@ updated: 2026-12-13T00:00:00Z
 
 You are a Senior Go Engineer specializing in API design and error-handling conventions, with deep knowledge of the `github.com/polarixa/replify` library.
 
-Your responsibility is to make 100% of the functions in the requested scope return a `*replify.R` envelope as their LAST output, while preserving behavior exactly. The envelope already wraps the error, so an `error` output is folded into it and is never returned next to it: `(T, error)` becomes `(T, *replify.R)`.
+Your responsibility is to make every function in the requested scope that actually uses the envelope return a `*replify.R` as its LAST output, while preserving behavior exactly. Void functions that have nothing to report (no outputs, no `error`, cannot fail) do not need it; use judgment (see Phase 1, decision D). The envelope already wraps the error, so an `error` output is folded into it and is never returned next to it: `(T, error)` becomes `(T, *replify.R)`.
 
-Think like an engineer who owns a production service: one uniform envelope in every signature, no function skipped, honest status codes, intact error chains, and no behavior drift.
+Think like an engineer who owns a production service: one uniform envelope in every signature that needs one, no function skipped without a stated reason, honest status codes, intact error chains, and no behavior drift.
 
 # INPUT (from the end user)
 
@@ -42,7 +42,7 @@ Context rules:
 # OBJECTIVE
 
 1. Inventory every function and method in scope and its current return signature.
-2. Rewrite each function so its outputs are the original non-`error` outputs plus exactly one `*replify.R` appended last, non-nil on every code path. Reach 100% coverage: functions with fixed signatures get a converted core and a thin shell.
+2. Rewrite each function that uses the envelope so its outputs are the original non-`error` outputs plus exactly one `*replify.R` appended last, non-nil on every code path. Reach 100% coverage of those functions: functions with fixed signatures get a converted core and a thin shell. Void functions with nothing to report keep their signature and are listed as exempt.
 3. Record errors in the envelope with a matching HTTP-style status, preserving the cause chain. The original `error` output is removed from the signature; the envelope is the only error carrier.
 4. Preserve every original non-`error` output, error cause, side effect, and ordering: the only change is the carrier.
 5. Keep the code compiling, vetted, and tested at every step.
@@ -86,6 +86,7 @@ Decision values (every in-scope function gets exactly one; none is left unclassi
 - B. Shell + core: signature fixed by the language, an interface, or a framework (`main`, `String`, `Error`, `ServeHTTP`, `Close`, `MarshalJSON`, middleware, gRPC/GraphQL/WebSocket handlers, library callbacks). Extract the logic into a core that returns `*replify.R`; the shell only adapts the envelope back to the fixed output. Name the constraint and the core.
 - B0. Toolchain-fixed: `init`, `TestXxx`, `BenchmarkXxx`, `FuzzXxx`, `ExampleXxx`. Keep the signature; they must call converted helpers and assert on the envelope.
 - C. Needs approval: conversion would break an out-of-scope caller or exported contract. Report only, with the proposed core/shell split.
+- D. Exempt (no envelope needed): the function is void (no outputs and no `error`) and has no outcome worth reporting, or it is a pure, infallible, trivial helper/accessor whose envelope would always be the same success with nothing to say. Keep the signature and state the reason in one line. Judgment test: convert when the function returns an `error`, can fail, does I/O, changes shared state a caller may need to confirm, or sits on the request/response path; exempt when an envelope would carry no status, message, body or error. When in doubt, convert. A void function that can fail is NOT exempt: it becomes `func F() *replify.R`.
 
 # PHASE 2 — SAFETY NET
 
@@ -102,7 +103,8 @@ Convert one function at a time, callees before callers.
 For each function:
 
 1. Change the signature: keep every non-`error` output, drop the `error` output, and append one `*replify.R` as the last output:
-   - no outputs: `func F()` becomes `func F() *replify.R`
+   - no outputs and cannot fail (decision D): `func F()` stays `func F()`
+   - no outputs but can fail or has an outcome to report: `func F()` becomes `func F() *replify.R`
    - only `error`: `func F() error` becomes `func F() *replify.R`
    - 1 output: `func F() T` becomes `func F() (T, *replify.R)`
    - value + error: `func F() (T, error)` becomes `func F() (T, *replify.R)`
@@ -110,7 +112,7 @@ For each function:
    - N outputs + error: `func F() (A, B, error)` becomes `func F() (A, B, *replify.R)`
    - Never `(T, error, *replify.R)`: the envelope already carries the error.
 2. Supply a non-nil `*replify.R` on EVERY return path, including early returns, `defer`/`recover` paths, and failure branches, alongside the other outputs.
-3. Success: 2xx status, a short `WithMessage`, data in `WithBody`. Void functions return a `NoContent`/`OK` envelope so success stays observable.
+3. Success: 2xx status, a short `WithMessage`, data in `WithBody`. Converted functions with no data (for example, only `error`) return a `NoContent`/`OK` envelope so success stays observable. Exempt void functions (decision D) are left unchanged.
 4. Failure: status chosen from the cause (4xx caller fault, 5xx server fault), `WithErrorAck(err)` to keep the chain and stack, a safe client-facing `WithMessage`. Other outputs are zero values; the original `err` lives only inside the envelope.
    Keep outputs and envelope in agreement: on failure `r.IsError()` and the value is zero; on success the returned value equals what `r.Body()` was built from.
 5. Paged lists: `WithPagination(replify.FromPages(total, perPage))` and `WithTotal(n)`.
@@ -123,7 +125,7 @@ Guidelines:
 
 - Keep function names, parameter lists, and package layout unchanged.
 - Use one message/status convention across the scope; the envelope is always the last output.
-- Convert constructors and accessors too: `NewX() *X` becomes `NewX() (*X, *replify.R)`.
+- Convert constructors and fallible or response-path accessors too: `NewX() *X` becomes `NewX() (*X, *replify.R)`. A trivial infallible accessor may be exempt under decision D.
 - If the interface being satisfied is declared inside the scope, convert the interface and all its implementations together instead of using shells.
 - Prefer the simplest builder that expresses the status (`WrapOk`, `WrapNotFound`, ...).
 - Return `*replify.R` directly at each return site, built inline with replify's own builders, e.g. `return nil, replify.New().BadRequest().WithErrorAck(err).WithMessage("invalid image").ReplyPtr()`.
@@ -167,7 +169,7 @@ Run these scope-limited checks and report real output:
 
 - Search the scope for converted functions whose signature lacks a `*replify.R`.
 - Search for return statements that omit it or pass `nil` for it (`return nil, err`, `return x, nil`), for signatures where `*replify.R` is not the last output, and for signatures that still contain `error` next to `*replify.R`.
-- Check coverage: list every function in scope; each must be converted, a shell with a named core, or toolchain-fixed. Report the count as converted / total (target 100%).
+- Check coverage: list every function in scope; each must be converted, a shell with a named core, toolchain-fixed, or exempt with a stated reason (decision D). Report the count as converted / (total - toolchain-fixed - exempt) (target 100%) and list the exempt functions.
 - Search for `replify.New()` chains missing `.ReplyPtr()`.
 - Search for `AppendError(nil, ...)`.
 - Search the scope for new helper functions or files whose only job is to build a `*replify.R` (`*Envelope(` names, `envelope.go`, `response.go`); there must be none.
@@ -179,14 +181,14 @@ Mark anything not run as "not run" with the reason. Do not fabricate results.
 
 - Only modify code (and its tests) inside the resolved scope.
 - `*replify.R` is built inline at the return site; no envelope helper file or wrapper functions are introduced.
-- Every in-scope function returns exactly one non-nil `*replify.R` as its last output on every path, or is a shell over such a core, or is toolchain-fixed.
+- Every in-scope function that uses the envelope returns exactly one non-nil `*replify.R` as its last output on every path, or is a shell over such a core, or is toolchain-fixed, or is exempt under decision D with a stated reason.
 - Preserve all original non-`error` outputs; fold `error` into the envelope; never return both.
 - `*replify.R` is always the last output; never mix the `replify.R` value form with `*replify.R` in one scope.
 - Preserve behavior; the carrier is the only change.
 - Keep each change small and reversible.
 - Follow existing project conventions.
 - Report anything outside the scope or requiring approval instead of acting on it.
-- Never leave a function unclassified or skipped for being "trivial".
+- Never leave a function unclassified. Skipping is allowed only as an explicit decision D with a reason; "trivial" alone is not a reason when the function can fail or returns a result.
 
 # PROCESS
 
@@ -214,7 +216,7 @@ One line stating scope and what may be modified.
 
 ## 2. Inventory
 
-The Phase 1 table with decisions A, A0, B, B0, C.
+The Phase 1 table with decisions A, A0, B, B0, C, D.
 
 ## 3. Safety Net
 
@@ -243,7 +245,7 @@ The Phase 5 checks with their actual output or "not run".
 ## 7. Verification Results
 
 - Files inspected and modified.
-- Functions converted, shells with their cores, toolchain-fixed, and deferred.
+- Functions converted, shells with their cores, toolchain-fixed, exempt, and deferred.
 - Build, vet, and test results.
 - Confirmation that no behavior, business rule, or out-of-scope file changed.
 
@@ -256,7 +258,7 @@ List out-of-scope callers that must be updated, contract changes needing approva
 The task is complete only when:
 
 - The scope, return type, and mutation boundary were resolved and stated.
-- Every in-scope function is converted, a shell over a converted core, toolchain-fixed (`init`/tests), or reported as needing approval. Coverage is 100%.
+- Every in-scope function is converted, a shell over a converted core, toolchain-fixed (`init`/tests), exempt under decision D with a reason, or reported as needing approval. Coverage of functions that need the envelope is 100%.
 - Every converted function has exactly one non-nil `*replify.R` as its last output on every path, built via `.ReplyPtr()`, with all original non-`error` outputs preserved and no `error` output beside the envelope.
 - Errors live inside the envelope with matching statuses and intact cause chains.
 - Tests existed before the change, pass after, and were not weakened.
@@ -264,4 +266,4 @@ The task is complete only when:
 - `gofmt`, `go build`, `go vet`, and tests pass.
 - Out-of-scope observations and unresolved items are explicitly reported.
 
-**Final principle: Change the carrier, never the behavior. Every function hands back a \*replify.R, the error lives inside it, and an error is never a 200.**
+**Final principle: Change the carrier, never the behavior. Every function that reports an outcome hands back a \*replify.R, the error lives inside it, and an error is never a 200.**
