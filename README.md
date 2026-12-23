@@ -296,6 +296,7 @@ Grouped by `metadata.category` and labelled with `metadata.tags` (both recorded 
 | `documentation`     | `documentation-topic-organizer`     | `documentation`, `markdown`, `information-architecture`, `restructuring`, `naming-conventions`, `link-integrity`, `behavior-preserving` |
 | `ecosystem-replify` | `replify-go-api-design`             | `replify`, `golang`, `api-design`, `functional-options`, `fluent-api`                                                                   |
 | `ecosystem-replify` | `replify-go-encapsulation`          | `replify`, `golang`, `encapsulation`, `nil-safety`, `defensive-copy`                                                                    |
+| `ecosystem-replify` | `replify-library-migration`         | `replify`, `golang`, `sdk`, `library-design`, `response-wrapping`, `refactoring`                                                        |
 | `ecosystem-replify` | `replify-response-wrapping`         | `replify`, `golang`, `response-wrapping`, `error-handling`, `refactoring`                                                               |
 | `ecosystem-replify` | `replify-slogger`                   | `replify`, `golang`, `logging`, `slog`, `zero-allocation`                                                                               |
 | `ecosystem-replify` | `replify-strchain`                  | `replify`, `golang`, `strings`, `fluent-api`, `string-builder`                                                                          |
