@@ -1,6 +1,6 @@
 ---
 name: replify-library-migration
-description: 'Researches an existing Go library, SDK or project for ad-hoc cases and defects, proposes a fix plan, then after approval rewrites it into a new release with every planned issue fixed, *replify.R as the result carrier and no dependencies beyond the Go standard library and replify. Covers release versioning, public error contract and consumer migration guide. Trigger: "audit and rewrite this library with replify", "rewrite this SDK with zero dependencies", "find all problems in this Go project and fix them", "migrate this library to replify".'
+description: 'Researches an existing Go library, SDK or project for ad-hoc cases and defects, proposes a fix plan, then after approval rewrites it into a new release with every planned issue fixed, *replify.R as the result carrier and no dependencies beyond the Go standard library and replify. Envelope messages are human-readable; Go errors carry technical detail for developers. Covers release versioning, public error contract and consumer migration guide. Trigger: "audit and rewrite this library with replify", "rewrite this SDK with zero dependencies", "find all problems in this Go project and fix them", "migrate this library to replify".'
 metadata:
   category: ecosystem-replify
   tags: "replify, golang, sdk, library-design, response-wrapping, refactoring"
@@ -26,7 +26,8 @@ Takes an existing Go library, SDK or project and delivers its next release in th
 - `replify.New()` returns an **unexported** `*wrapper`; the nameable type is `*replify.R`, so every chain ends with `.ReplyPtr()`.
 - Verify replify behavior against the pinned version, not memory. In v1.0.62:
   - `r.Error()` returns a `string`, scrubbed by default.
-  - `r.Cause()` returns the **innermost** error, unscrubbed. All `%w` context above it is dropped.
+  - `r.Cause()` returns the **innermost** error, unscrubbed. A single `%w` or `AppendError` context above it is dropped; an error wrapping two or more (`%w: %w`) stays whole.
+  - `JSON()` and `Write()` emit the error text as `issue.message`, beside the human `message`.
   - The envelope has no `Unwrap`, so `errors.Is(r, target)` is always false.
   - `*replify.R` itself satisfies `error`, so a **successful** envelope assigned to an `error` variable is non-nil.
 - replify ships `pkg/slogger`, `pkg/strutil` and `pkg/strchain`; they may replace logging and string dependencies.
@@ -63,18 +64,18 @@ Takes an existing Go library, SDK or project and delivers its next release in th
 
 ## Research: what to look for
 
-| Category     | Ad-hoc cases and problems                                                                                   |
-| ------------ | ----------------------------------------------------------------------------------------------------------- |
-| Correctness  | Edge cases (nil, empty, zero, overflow, unicode), one-off special cases, wrong defaults, unreachable code   |
-| Errors       | Ignored or swallowed errors, lost causes, string matching, panics, `log.Fatal`/`os.Exit` in library code    |
-| Concurrency  | Data races, goroutine leaks, missing cancellation, unsynchronized globals, `context` stored or ignored      |
-| Resources    | Unclosed bodies, files and rows, timers, missing timeouts, unbounded reads and growth                       |
-| Security     | Injection, weak randomness or crypto, secrets in code or logs, path traversal, disabled TLS verification    |
-| Design       | Duplicated logic, hardcoded values, hidden global state, `init` side effects, inconsistent naming and shape |
-| Performance  | Allocations in hot paths, quadratic work, needless copies (claim only with a benchmark)                     |
-| Portability  | OS-specific paths, signals or file modes                                                                    |
-| Tests, docs  | Untested public behavior, flaky tests, stale or wrong documentation, `TODO`/`FIXME`/`HACK`                  |
-| Dependencies | Every third-party import, and what it pulls in                                                              |
+| Category     | Ad-hoc cases and problems                                                                                                                                   |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Correctness  | Edge cases (nil, empty, zero, overflow, unicode), one-off special cases, wrong defaults, unreachable code                                                   |
+| Errors       | Vague or leaking messages, errors without context, ignored or swallowed errors, lost causes, string matching, panics, `log.Fatal`/`os.Exit` in library code |
+| Concurrency  | Data races, goroutine leaks, missing cancellation, unsynchronized globals, `context` stored or ignored                                                      |
+| Resources    | Unclosed bodies, files and rows, timers, missing timeouts, unbounded reads and growth                                                                       |
+| Security     | Injection, weak randomness or crypto, secrets in code or logs, path traversal, disabled TLS verification                                                    |
+| Design       | Duplicated logic, hardcoded values, hidden global state, `init` side effects, inconsistent naming and shape                                                 |
+| Performance  | Allocations in hot paths, quadratic work, needless copies (claim only with a benchmark)                                                                     |
+| Portability  | OS-specific paths, signals or file modes                                                                                                                    |
+| Tests, docs  | Untested public behavior, flaky tests, stale or wrong documentation, `TODO`/`FIXME`/`HACK`                                                                  |
+| Dependencies | Every third-party import, and what it pulls in                                                                                                              |
 
 Run `staticcheck`, `govulncheck` or `golangci-lint` if already installed; say which were not.
 
@@ -120,19 +121,43 @@ Only the standard library, `github.com/polarixa/replify` and the module itself m
 - **Declared outside** (`io.Reader`, `io.Closer`, `http.Handler`, `json.Marshaler`, `sql.Scanner`, gRPC services, `main`): keep a thin shell over an unexported core that returns `*replify.R`. `init` and test functions keep their signatures. Never hand-edit generated files.
 - A shell returning `error` returns `nil` on success and `r.Cause()` on failure, never `r`. Re-add lost context there: `fmt.Errorf("decode user: %w", r.Cause())`.
 
+## Messages and errors
+
+Every envelope carries two texts for two readers. Write both on purpose.
+
+|         | `WithMessage` (every envelope)                                   | Go error (failures)                                 |
+| ------- | ---------------------------------------------------------------- | --------------------------------------------------- |
+| Reader  | End user or API consumer                                         | Developer debugging                                 |
+| Style   | Plain, professional sentence: capital first letter, final period | Go style: lowercase, no final punctuation           |
+| Content | What happened and, on failure, what to do next                   | Package, operation, subject, offending value, cause |
+| Never   | Error strings, type or function names, jargon, internals         | Secrets, tokens, passwords, personal data           |
+
+- Success messages say what was done: `"The user was retrieved successfully."`, not `"ok"` or `"success"`.
+- Failure messages are specific and actionable: `"The user ID is required."`, not `"Something went wrong."` or `"bad request"`.
+- Use one term per concept across the module. Follow the project's language and localization.
+- Never `WithMessage(err.Error())`.
+- Error format: `<package>: <operation> <subject>: <detail or cause>`, for example `users: get user "42": remote returned status 503`.
+
+**Keep the detail visible through `r.Cause()`** (check on the pinned version, and pin it with a test):
+
+- Kind plus cause: `fmt.Errorf("users: decode user %q: %w: %w", id, ErrDecode, err)`. The full text survives, and `errors.Is`/`errors.As` reach both.
+- One sentinel or none, with detail: `fmt.Errorf` without `%w` when nothing must match, otherwise a small exported error type with fields, an `Is` method and no `Unwrap`.
+- `io.EOF` and other identity-compared errors are returned bare.
+
+**Public HTTP or RPC boundary**: a server must not send the technical text to clients. Log `r.Cause()`, then send only status and message, inline in the shell: `replify.New().WithStatusCode(r.StatusCode()).WithMessage(r.Message()).Write(w)`. `ReleaseIssue` does not remove the text in v1.0.62.
+
 ## Public error contract
 
 Callers read `r.Cause()`, the innermost error only.
 
-| Contract                                                      | Through the envelope                            |
-| ------------------------------------------------------------- | ----------------------------------------------- |
-| Sentinel at the bottom of the chain (`ErrNotFound`, `io.EOF`) | Survives: `errors.Is(r.Cause(), ErrNotFound)`   |
-| Error type with no `Unwrap`                                   | Survives: `errors.As(r.Cause(), &target)`       |
-| Error type that wraps another (`*APIError`, `*fs.PathError`)  | **Lost**: `errors.As` fails                     |
-| Sentinel that itself wraps another error                      | **Lost**: `errors.Is` sees only the inner error |
-| Message context added with `%w`                               | **Lost** from `r.Cause()` and `r.Error()`       |
+| Contract                                                         | Through the envelope                                 |
+| ---------------------------------------------------------------- | ---------------------------------------------------- |
+| Sentinel or error type at the bottom of the chain (no `Unwrap`)  | Survives                                             |
+| Error wrapping two or more with `%w: %w`                         | Survives whole, `errors.Is` and `errors.As` included |
+| Error type with a single `Unwrap` (`*APIError`, `*fs.PathError`) | **Lost**: `errors.As` fails                          |
+| Sentinel or context added with a single `%w` or `AppendError`    | **Lost**                                             |
 
-For each lost item, ask: flatten the type so it is innermost, expose its data another way, or keep that function returning `error` as a recorded deviation.
+Keep a lost item by rewrapping it as `%w: %w` with a kind sentinel, or by giving the type an `Is` method and no `Unwrap`. Where neither works, ask the user; keeping that function on `error` is a recorded deviation.
 
 ## Enterprise Rules & Standards (MUST / SHOULD / MUST NOT)
 
@@ -141,7 +166,9 @@ For each lost item, ask: flatten the type so it is innermost, expose its data an
 - **MUST**: Fix every approved finding with a test that failed before; say so where no test is possible.
 - **MUST**: Return a non-nil `*replify.R` on every path, built inline with `.ReplyPtr()`, and propagate a callee's envelope unchanged.
 - **MUST**: Preserve behavior no finding covers, including partial results (bytes read, items processed) and `io.EOF`.
-- **MUST**: Set a status matching the cause (4xx caller, 5xx server; an HTTP client keeps the remote status; a timeout is `GatewayTimeout`) and attach it with `WithErrorAck`/`AppendError*`.
+- **MUST**: Set a status matching the cause (4xx caller, 5xx server; an HTTP client keeps the remote status; a timeout is `GatewayTimeout`) and attach the cause with `WithErrorAck` (not `AppendError`, which drops its text from `r.Cause()`).
+- **MUST**: Give every envelope a human-readable `WithMessage` and every failure a technical, developer-readable error (see "Messages and errors").
+- **MUST NOT**: Send the error text to clients of a public boundary, or put it in the message.
 - **MUST**: Fix root causes, not symptoms, and remove the special case the old code added around them.
 - **SHOULD**: Choose the simplest design that fixes the finding.
 - **MUST NOT**: Claim "all issues fixed" while any finding is deferred or unverified; report the counts.
@@ -194,14 +221,28 @@ func (c *Client) GetUser(ctx context.Context, id string) (*User, *replify.R) {
     }
     defer res.Body.Close() // F01
     if res.StatusCode != http.StatusOK {
-        return nil, replify.New().WithStatusCode(res.StatusCode).WithErrorAck(ErrRequest).WithMessage("request failed").ReplyPtr()
+        return nil, replify.New().WithStatusCode(res.StatusCode).WithErrorAck(fmt.Errorf("users: get user %q: remote returned status %d: %w: %w", id, res.StatusCode, ErrRequest, ErrRemote)).WithMessage("The user could not be retrieved. Please try again later.").ReplyPtr()
     }
     var u User
     if err := json.NewDecoder(res.Body).Decode(&u); err != nil {
-        return nil, replify.New().BadGateway().WithErrorAck(err).WithMessage("invalid user response").ReplyPtr()
+        return nil, replify.New().BadGateway().WithErrorAck(fmt.Errorf("users: decode user %q: %w: %w", id, ErrDecode, err)).
+            WithMessage("The user service returned an unreadable response.").ReplyPtr()
     }
-    return &u, replify.WrapOk("user retrieved", &u).ReplyPtr()
+    return &u, replify.WrapOk("The user was retrieved successfully.", &u).ReplyPtr()
 }
+```
+
+**Messages and errors**
+
+```go
+// Bad: technical text shown to people, no context for developers
+replify.New().NotFound().WithErrorAck(errors.New("error")).WithMessage(err.Error()).ReplyPtr()
+
+// Good: a sentence for people, a diagnosis for developers
+replify.New().NotFound().
+    WithErrorAck(fmt.Errorf("users: get user %q: %w: %w", id, ErrNotFound, err)).
+    WithMessage("No user was found with this ID.").
+    ReplyPtr()
 ```
 
 **Scope handling**
@@ -219,6 +260,8 @@ func (c *Client) GetUser(ctx context.Context, id string) (*User, *replify.R) {
 - [ ] No behavior change without a finding ID.
 - [ ] Dependency proof prints only this module and replify (plus approved exceptions); `go mod tidy` run.
 - [ ] Every converted function returns one non-nil `*replify.R`, last, with no `error` beside it.
+- [ ] Every message is a clear, human-readable sentence; every error names operation, subject and cause, with no secrets.
+- [ ] Tests assert that `r.Cause().Error()` keeps the context; public boundaries send no error text.
 - [ ] No envelope helper files; no `*replify.R` returned as `error`.
 - [ ] Examples, docs, migration guide and changelog updated.
 - [ ] `gofmt -l`, `go build ./...`, `go vet ./...`, `go test -race ./...` pass.
@@ -233,6 +276,8 @@ func (c *Client) GetUser(ctx context.Context, id string) (*User, *replify.R) {
 - Missing dependencies hidden in tests, examples or nested modules.
 - `return r` where `error` is expected: a success envelope is a non-nil error.
 - Assuming `errors.As` still finds a wrapping error type through `r.Cause()`.
+- `AppendError(cause, "context")`: the context never reaches `r.Cause()`.
+- Writing a server's envelope straight to clients and exposing hostnames or queries in `issue.message`.
 - Editing before the `/vN` decision, then redoing every import path.
 
 ## References (official docs, standards)

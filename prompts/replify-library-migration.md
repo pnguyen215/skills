@@ -1,6 +1,6 @@
 ---
 title: Replify Library Migration
-description: Research an existing Go library, SDK or project for ad-hoc cases and defects, propose a fix plan, then after approval rewrite it into a new release with the planned issues fixed, *replify.R as the result carrier and no dependencies beyond the Go standard library and replify.
+description: Research an existing Go library, SDK or project for ad-hoc cases and defects, propose a fix plan, then after approval rewrite it into a new release with the planned issues fixed, *replify.R as the result carrier and no dependencies beyond the Go standard library and replify. Envelope messages are human-readable; errors carry technical detail for developers.
 tags: replify,golang,sdk,library-design,response-wrapping,refactoring
 created: 2026-12-23T00:00:00Z
 updated: 2026-12-23T00:00:00Z
@@ -38,6 +38,7 @@ Scope and context rules:
 3. Baseline: `go build ./...`, `go vet ./...`, `go test -race -cover ./...`. Record failures too. Save `go doc -all` per package outside the repository. Run `staticcheck`, `govulncheck` and `golangci-lint` if installed; say which were not.
 4. Look for problems in every category:
    - Correctness: nil, empty, zero, overflow and unicode edges, one-off special cases, wrong defaults, dead code.
+   - Messages and errors: vague, inconsistent or leaking messages, errors without context.
    - Errors: swallowed or ignored, lost causes, string matching, panics, `log.Fatal`/`os.Exit` in library code.
    - Concurrency: races, goroutine leaks, missing cancellation, unsynchronized globals, stored or ignored `context`.
    - Resources: unclosed bodies, files and rows, missing timeouts, unbounded reads or growth.
@@ -49,7 +50,7 @@ Scope and context rules:
 7. Map the public error contract: sentinels, error types, `errors.Is`/`errors.As` behavior, matched strings.
 8. Inventory functions for conversion: convert | shell + core | toolchain-fixed | exempt (with reason).
 
-replify facts to verify against the pinned version (stated for v1.0.62): chains end with `.ReplyPtr()` to give `*replify.R`; `r.Error()` is a scrubbed string; `r.Cause()` returns only the innermost error; there is no `Unwrap`; `*replify.R` satisfies `error`, so a successful envelope stored as `error` is non-nil. `errors.As` fails for error types that wrap another, sentinels that wrap another error are lost, and `%w` context disappears.
+replify facts to verify against the pinned version (stated for v1.0.62): chains end with `.ReplyPtr()` to give `*replify.R`; `r.Error()` is a scrubbed string; `r.Cause()` returns only the innermost error, but keeps whole an error wrapping two or more (`%w: %w`); `JSON()`/`Write()` emit the error text as `issue.message`; there is no `Unwrap`; `*replify.R` satisfies `error`, so a successful envelope stored as `error` is non-nil. `errors.As` fails for error types with a single `Unwrap`, and context added with a single `%w` or `AppendError` disappears.
 
 # STAGE 2 — PLAN, THEN STOP
 
@@ -58,7 +59,7 @@ Present:
 1. Findings by severity, each with its fix and whether behavior or API changes.
 2. Dependency table with each replacement: stdlib first, then replify (`pkg/slogger`, `pkg/strutil`, `pkg/strchain`), then a small internal implementation of only the symbols used.
 3. Dependencies with no safe replacement (database drivers, gRPC/protobuf, cloud SDKs, `golang.org/x/...`, cryptography, YAML and similar): offer a named exception, a consumer-implemented interface, a separate module, or dropping the feature. Never hand-roll cryptography or token verification. Respect licenses of copied code.
-4. Lost error behaviors, each with: flatten the type, expose the data another way, or keep `error` as a recorded deviation.
+4. Lost error behaviors, each with: rewrap as `%w: %w` with a kind sentinel, give the type an `Is` method and no `Unwrap`, or keep `error` as a recorded deviation.
 5. Breaking changes, package order (leaf-first) and phases.
 6. Release strategy: new `/vN` for v1+, break in place for v0 or unreleased.
 7. Open decisions, each with a recommendation.
@@ -74,18 +75,24 @@ STOP. Wait for the user's approval.
 5. Envelope rules:
    - `*replify.R` is last and replaces `error`: `(T, error)` becomes `(T, *replify.R)`; also in callback types, `iter.Seq2` and channels.
    - Non-nil on every path, built inline with `.ReplyPtr()`; propagate a callee's envelope unchanged.
-   - Status from the cause (4xx caller, 5xx server, remote status for HTTP clients, `GatewayTimeout` for timeouts), with `WithErrorAck`.
+   - Status from the cause (4xx caller, 5xx server, remote status for HTTP clients, `GatewayTimeout` for timeouts), with `WithErrorAck` (not `AppendError`, which drops its text from `r.Cause()`).
    - Interfaces declared in scope are converted with all implementations. Externally fixed signatures (`io.Reader`, `http.Handler`, `json.Marshaler`, `main`) get a thin shell over a core, returning `nil` or `r.Cause()`, never `r`.
    - Exempt: void with nothing to report, pure infallible trivial helpers, fluent setters and `func(*Config)` options.
    - No envelope helper files or wrappers (`envelope.go`, `okEnvelope`); no `Release` on returned envelopes.
-6. Preserve behavior no finding covers, including partial results and `io.EOF`. No new features.
-7. Update `examples/`, README, package docs; write the migration guide (before/after per signature shape, `r.Cause()` usage, fixed behaviors that consumers may notice) and changelog. Do not tag, publish or push.
+6. Messages and errors: write both on purpose.
+   - `WithMessage`, on every envelope, is for people: a clear, professional sentence with a capital and a period, saying what happened and, on failure, what to do (`"The user ID is required."`, `"The user was retrieved successfully."`). Never error strings, code names, jargon or internals; one term per concept; follow the project's localization.
+   - The Go error is for developers: lowercase, no final punctuation, `<package>: <operation> <subject>: <detail or cause>`, with the offending values and no secrets or personal data.
+   - Keep the detail visible through `r.Cause()`: `fmt.Errorf("users: decode user %q: %w: %w", id, ErrDecode, err)`; with one sentinel and detail, use an error type with fields, an `Is` method and no `Unwrap`; return `io.EOF` bare. Pin it with tests.
+   - At a public HTTP or RPC boundary, log `r.Cause()` and send only `replify.New().WithStatusCode(r.StatusCode()).WithMessage(r.Message())`, inline in the shell (`ReleaseIssue` does not remove the text).
+7. Preserve behavior no finding covers, including partial results and `io.EOF`. No new features.
+8. Update `examples/`, README, package docs; write the migration guide (before/after per signature shape, `r.Cause()` usage, fixed behaviors that consumers may notice) and changelog. Do not tag, publish or push.
 
 # VERIFY
 
 - Re-audit the new code with the Stage 1 categories.
 - `go list -deps -test -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./...` prints only this module, replify and approved exceptions.
 - `gofmt -l`, `go build ./...`, `go vet ./...`, `go test -race -cover ./...`, `go mod tidy`, linters, hot-path benchmarks before and after.
+- Every message reads as a clear sentence; every error names operation, subject and cause; no `WithMessage(err.Error())`; no error text at public boundaries.
 - No `error` beside `*replify.R`, no `nil` envelopes, no envelope returned as `error`.
 - Public API diff with every change explained.
 - Close each finding as fixed (with its test), deferred (with reason) or disproved.
@@ -116,6 +123,7 @@ With `detail_level: concise`, keep tables and drop narrative.
 - Every finding is closed; every fix has a test or a stated reason why not.
 - The module imports only the standard library, replify and approved exceptions.
 - Every converted function returns one non-nil `*replify.R`, last.
+- Messages are human-readable and errors are technical and complete through `r.Cause()`.
 - Build, vet and race tests pass; examples compile; the migration guide and changelog exist.
 
 **Final principle: Prove the problem, agree the fix, then rewrite. Every change answers to a finding, and nothing is called fixed without evidence.**
