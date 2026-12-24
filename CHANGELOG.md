@@ -2,6 +2,39 @@
 
 All notable changes to this skills repository will be documented in this file.
 
+## [2.0.12] - 2026-12-24
+
+### Added
+
+- `replify-library-migration` skill (category `ecosystem-replify`): take an
+  existing Go library, SDK or project to its next release in three stages.
+  Research is read-only and records every defect and ad-hoc case in a findings
+  register with severity, `file:line` and confirmed or suspected evidence. The
+  plan stops for approval. The rewrite then fixes the approved findings with
+  tests, returns `*replify.R` as the result carrier and depends only on the Go
+  standard library and `replify`, asking first where no safe replacement exists
+  (database drivers, gRPC, cloud SDKs, cryptography and similar). It covers
+  release versioning (`/vN` for `v1+`), the public error contract, a consumer
+  migration guide and a changelog entry. Every envelope carries a
+  human-readable message for users and a technical Go error for developers;
+  error context is kept visible through `r.Cause()`, and public HTTP or RPC
+  boundaries send only status and message. Brings the repository to 66 skills.
+- `prompts/replify-library-migration.md`, matching the skill, with `scope`,
+  `target`, `release` (`ask`/`break-in-place`/`new-major`), `output` and
+  `detail_level` inputs.
+
+### Changed
+
+- `replify-response-wrapping` skill and prompt: void functions with nothing to
+  report, and pure infallible helpers whose envelope would always be the same
+  empty success, now keep their signatures. Each one is listed in the inventory
+  with a reason (decision `D` in the prompt) and excluded from the 100%
+  coverage target. A void function that can fail is still converted.
+- `README.md`: added the `replify-library-migration` row to the skills table
+  with its tags.
+- `scripts/skill-tags.txt`: registered the tags of
+  `replify-library-migration`.
+
 ## [2.0.11] - 2026-12-13
 
 ### Added
